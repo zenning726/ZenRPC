@@ -1,6 +1,6 @@
 # ZenRPC
 
-ZenRPC is a C++17 project for learning how an RPC transport is built. The current implementation provides binary request and response framing and tests for partial and consecutive frames.
+ZenRPC is a C++17 project for learning how an RPC transport is built. The Echo demo sends a Protobuf request over TCP to a Muduo server running on IPv4 loopback.
 
 ## Build and test
 
@@ -10,7 +10,28 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-The frame codec and tests require only a C++17 compiler and CMake 3.20 or later.
+The frame codec and its tests require only a C++17 compiler and CMake 3.20 or later.
+
+On Linux or WSL, enable the Echo demo with Muduo, Boost headers and Protobuf installed. The build needs both `protoc` and the Protobuf C++ library. The TCP tests also need Python 3.7 or later. Set `CMAKE_PREFIX_PATH` if Muduo was installed outside the usual search paths.
+
+```bash
+cmake -S . -B build-rpc -DZENRPC_BUILD_RPC=ON
+cmake --build build-rpc
+ctest --test-dir build-rpc --output-on-failure
+```
+
+Run the server in one terminal and the client in another.
+
+```bash
+./build-rpc/zenrpc_server 9000
+```
+
+```bash
+./build-rpc/zenrpc_client 9000 "hello ZenRPC"
+# hello ZenRPC
+```
+
+The demo dispatches `zenrpc.demo.EchoService/Echo`. The request payload is a Protobuf envelope containing the service name, method name and serialized arguments. The response echoes the request ID and contains an RPC status and serialized result. Unknown methods and malformed Protobuf requests return error statuses. Invalid frame headers close the connection.
 
 ## Wire format
 
