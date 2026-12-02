@@ -45,7 +45,7 @@ def receive_exactly(connection, count):
     data = bytearray()
     while len(data) < count:
         chunk = connection.recv(count - len(data))
-        check(chunk, "server closed before the full response arrived")
+        check(chunk, "peer closed before all expected bytes arrived")
         data.extend(chunk)
     return bytes(data)
 
@@ -74,6 +74,11 @@ def echo(port, client):
         result = subprocess.run([client, str(port), value], capture_output=True, timeout=TIMEOUT)
         check(result.returncode == 0, result.stderr.decode("utf-8", errors="replace"))
         check(result.stdout == value.encode("utf-8") + b"\n", "client did not echo the input")
+
+    result = subprocess.run([client, str(port), "first", "极光 RPC", ""],
+                            capture_output=True, timeout=TIMEOUT)
+    check(result.returncode == 0, result.stderr.decode("utf-8", errors="replace"))
+    check(result.stdout == "first\n极光 RPC\n\n".encode(), "unexpected replies from sequential calls")
 
 
 def fragmented(port, _client):
@@ -122,6 +127,87 @@ def invalid_frame(port, _client):
         expect_response(connection, 2, text=b"server still accepting")
 
 
+def expect_request(connection, request_id, text):
+    expected = request(request_id, text)
+    check(receive_exactly(connection, len(expected)) == expected,
+          f"expected request {request_id} on this connection")
+
+
+def reply(request_id, text):
+    payload = b"\x08\x01" + field(2, field(1, text))
+    return HEADER.pack(b"ZENR", 1, 2, 0, request_id, len(payload)) + payload
+
+
+def client_reuse(connection):
+    expect_request(connection, 2, b"second")
+    connection.sendall(reply(2, b"second"))
+    expect_request(connection, 3, b"third")
+    connection.sendall(reply(3, b"third"))
+    check(connection.recv(1) == b"", "client did not close after its final response")
+
+
+def client_request_id(connection):
+    expect_request(connection, 2, b"second")
+    connection.sendall(reply(1, b"stale reply"))
+    check(connection.recv(1) == b"", "client continued after a mismatched request ID")
+
+
+def client_timeout(connection):
+    expect_request(connection, 2, b"second")
+    # Each fragment arrives within the per-call budget, but the response never completes.
+    try:
+        for byte in reply(2, b"second")[:HEADER.size]:
+            connection.sendall(bytes([byte]))
+            if select.select([connection], [], [], 0.05)[0]:
+                check(connection.recv(1) == b"", "client sent another request after timing out")
+                return
+    except (ConnectionResetError, BrokenPipeError):
+        # Closing with an unread fragment can reset the connection instead of returning EOF.
+        return
+    raise AssertionError("client kept waiting as response fragments arrived")
+
+
+def client_disconnect(connection):
+    expect_request(connection, 2, b"second")
+    connection.sendall(reply(2, b"second")[:HEADER.size + 1])
+    connection.shutdown(socket.SHUT_WR)
+    check(connection.recv(1) == b"", "client continued after a truncated response and EOF")
+
+
+def client_reset(connection):
+    expect_request(connection, 2, b"second")
+    connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    connection.close()
+
+
+def run_client_case(case, expected_error, client):
+    with socket.socket() as listener:
+        listener.settimeout(TIMEOUT)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+        timeout_ms = "350" if case == client_timeout else "3000"
+        args = [client, "--timeout-ms", timeout_ms, str(port), "first", "second", "third"]
+        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            try:
+                connection, _ = listener.accept()
+                with connection:
+                    connection.settimeout(TIMEOUT)
+                    connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    expect_request(connection, 1, b"first")
+                    connection.sendall(reply(1, b"first"))
+                    case(connection)
+                    stdout, stderr = process.communicate(timeout=TIMEOUT)
+                check(process.returncode == (1 if expected_error else 0),
+                      f"exit {process.returncode}, stderr {stderr!r}")
+                expected_output = b"first\n" if expected_error else b"first\nsecond\nthird\n"
+                check(stdout == expected_output, f"unexpected client output: {stdout!r}")
+                check(stderr == expected_error, f"unexpected client diagnostic: {stderr!r}")
+            finally:
+                if process.poll() is None:
+                    process.kill()
+
+
 def run_case(case, server, client):
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
@@ -158,4 +244,16 @@ if __name__ == "__main__":
         "invalid_rpc": invalid_rpc,
         "invalid_frame": invalid_frame,
     }
-    run_case(cases[test], server_path, client_path)
+    client_cases = {
+        "client_reuse": (client_reuse, b""),
+        "client_request_id": (client_request_id, b"response request ID mismatch: expected 2, received 1\n"),
+        "client_timeout": (client_timeout, b"RPC timed out\n"),
+        "client_disconnect": (client_disconnect,
+                              b"server disconnected before the complete response arrived\n"),
+        "client_reset": (client_reset, b"server disconnected during RPC\n"),
+    }
+    if test in client_cases:
+        case, error = client_cases[test]
+        run_client_case(case, error, client_path)
+    else:
+        run_case(cases[test], server_path, client_path)

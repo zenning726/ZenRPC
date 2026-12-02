@@ -29,6 +29,18 @@ Run the server in one terminal and the client in another.
 ```bash
 ./build-rpc/zenrpc_client 9000 "hello ZenRPC"
 # hello ZenRPC
+
+./build-rpc/zenrpc_client --timeout-ms 1000 9000 "first call" "second call"
+# first call
+# second call
+```
+
+The client opens one connection for all supplied texts and prints one reply per call. It sends the next request after receiving the previous reply and checks that every reply carries the corresponding request ID. The default timeout is 3000 ms. The connection attempt has its own timeout, and each call uses a single deadline for sending the request and receiving the complete response. A timeout, disconnect, or unexpected request ID ends the client with a nonzero exit code.
+
+Run the client integration tests to reproduce sequential calls, mismatched IDs, timeouts, and disconnects on loopback:
+
+```bash
+ctest --test-dir build-rpc -R '^tcp\.client_' --output-on-failure
 ```
 
 The demo dispatches `zenrpc.demo.EchoService/Echo`. The request payload is a Protobuf envelope containing the service name, method name and serialized arguments. The response echoes the request ID and contains an RPC status and serialized result. Unknown methods and malformed Protobuf requests return error statuses. Invalid frame headers close the connection.

@@ -51,7 +51,8 @@ if(ZENRPC_BUILD_RPC)
 
     if(BUILD_TESTING)
         find_package(Python3 3.7 REQUIRED COMPONENTS Interpreter)
-        foreach(test_case IN ITEMS echo fragmented consecutive invalid_rpc invalid_frame)
+        foreach(test_case IN ITEMS echo fragmented consecutive invalid_rpc invalid_frame
+                client_reuse client_request_id client_timeout client_disconnect client_reset)
             add_test(NAME tcp.${test_case} COMMAND Python3::Interpreter
                      "${CMAKE_CURRENT_SOURCE_DIR}/tests/tcp_tests.py"
                      ${test_case} $<TARGET_FILE:zenrpc_server> $<TARGET_FILE:zenrpc_client>)
