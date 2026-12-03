@@ -12,7 +12,7 @@ ctest --test-dir build --output-on-failure
 
 The frame codec and its tests require only a C++17 compiler and CMake 3.20 or later.
 
-On Linux or WSL, enable the Echo demo with Muduo, Boost headers and Protobuf installed. The build needs both `protoc` and the Protobuf C++ library. The TCP tests also need Python 3.7 or later. Set `CMAKE_PREFIX_PATH` if Muduo was installed outside the usual search paths.
+On Linux or WSL, enable the Echo demo with Muduo, Boost headers and Protobuf installed. The build needs both `protoc` and the Protobuf C++ library. The TCP tests also need Python 3.7 or later. Set `CMAKE_PREFIX_PATH` if Muduo was installed outside the usual search paths. For a Muduo source tree and build directory, pass `MUDUO_INCLUDE_DIR`, `MUDUO_NET_LIBRARY`, and `MUDUO_BASE_LIBRARY` to CMake with `-D`.
 
 ```bash
 cmake -S . -B build-rpc -DZENRPC_BUILD_RPC=ON
@@ -37,13 +37,24 @@ Run the server in one terminal and the client in another.
 
 The client opens one connection for all supplied texts and prints one reply per call. It sends the next request after receiving the previous reply and checks that every reply carries the corresponding request ID. The default timeout is 3000 ms. The connection attempt has its own timeout, and each call uses a single deadline for sending the request and receiving the complete response. A timeout, disconnect, or unexpected request ID ends the client with a nonzero exit code.
 
-Run the client integration tests to reproduce sequential calls, mismatched IDs, timeouts, and disconnects on loopback:
+Run the client integration tests to reproduce sequential calls, mismatched IDs, timeouts, disconnects, and RPC response errors on loopback.
 
 ```bash
 ctest --test-dir build-rpc -R '^tcp\.client_' --output-on-failure
 ```
 
-The demo dispatches `zenrpc.demo.EchoService/Echo`. The request payload is a Protobuf envelope containing the service name, method name and serialized arguments. The response echoes the request ID and contains an RPC status and serialized result. Unknown methods and malformed Protobuf requests return error statuses. Invalid frame headers close the connection.
+The demo dispatches `zenrpc.demo.EchoService/Echo`. The request payload is a Protobuf envelope containing the service name, method name and serialized arguments. The response echoes the request ID and contains an RPC status and serialized result. Unknown services or methods return `UNKNOWN_METHOD`. Malformed requests return `INVALID_REQUEST`. The server can handle later requests on the same connection after either error. Invalid frame headers close the connection.
+
+With the demo server running, use `--method` to reproduce a server error. The default method is `Echo`.
+
+```bash
+./build-rpc/zenrpc_client --method DoesNotExist 9000 "hello ZenRPC"
+# Echo RPC returned UNKNOWN_METHOD
+echo $?
+# 1
+```
+
+The client reports RPC errors, invalid response statuses, and Protobuf decoding errors on standard error. It exits with status `1` on the first failed call and keeps earlier successful replies on standard output. A successful response can carry an empty Echo result.
 
 ## Wire format
 

@@ -6,6 +6,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from functools import partial
 
 HEADER = struct.Struct("!4sBBHII")
 SERVICE = b"zenrpc.demo.EchoService"
@@ -114,8 +115,11 @@ def invalid_rpc(port, _client):
         expect_response(connection, 3, INVALID_REQUEST)
         connection.sendall(frame(4, field(1, SERVICE) + field(2, b"Echo") + field(3, b"\x0a\x02x")))
         expect_response(connection, 4, INVALID_REQUEST)
-        connection.sendall(request(5, b"still connected"))
-        expect_response(connection, 5, text=b"still connected")
+        connection.sendall(frame(5, field(1, SERVICE)) + request(6, b"still connected") +
+                           frame(7, field(2, b"Echo")))
+        expect_response(connection, 5, INVALID_REQUEST)
+        expect_response(connection, 6, text=b"still connected")
+        expect_response(connection, 7, INVALID_REQUEST)
 
 
 def invalid_frame(port, _client):
@@ -133,9 +137,29 @@ def expect_request(connection, request_id, text):
           f"expected request {request_id} on this connection")
 
 
-def reply(request_id, text):
-    payload = b"\x08\x01" + field(2, field(1, text))
+def response_frame(request_id, payload):
     return HEADER.pack(b"ZENR", 1, 2, 0, request_id, len(payload)) + payload
+
+
+def reply(request_id, text):
+    return response_frame(request_id, b"\x08\x01" + field(2, field(1, text)))
+
+
+def client_unknown_method(port, client):
+    for options in (["--method", "DoesNotExist", "--timeout-ms", "1000"],
+                    ["--timeout-ms", "1000", "--method", "DoesNotExist"]):
+        result = subprocess.run([client, *options, str(port), "first", "second"],
+                                capture_output=True, timeout=TIMEOUT)
+        check(result.returncode == 1, f"unexpected client exit: {result.returncode}")
+        check(result.stdout == b"", f"unexpected client output: {result.stdout!r}")
+        check(result.stderr == b"Echo RPC returned UNKNOWN_METHOD\n",
+              f"unexpected client diagnostic: {result.stderr!r}")
+
+
+def send_error_response(connection, payload):
+    expect_request(connection, 2, b"second")
+    connection.sendall(response_frame(2, payload))
+    check(connection.recv(1) == b"", "client continued after a failed response")
 
 
 def client_reuse(connection):
@@ -243,6 +267,7 @@ if __name__ == "__main__":
         "consecutive": consecutive,
         "invalid_rpc": invalid_rpc,
         "invalid_frame": invalid_frame,
+        "client_unknown_method": client_unknown_method,
     }
     client_cases = {
         "client_reuse": (client_reuse, b""),
@@ -251,6 +276,16 @@ if __name__ == "__main__":
         "client_disconnect": (client_disconnect,
                               b"server disconnected before the complete response arrived\n"),
         "client_reset": (client_reset, b"server disconnected during RPC\n"),
+        "client_invalid_request": (partial(send_error_response, payload=b"\x08\x03\x12\x01\x0a"),
+                                   b"Echo RPC returned INVALID_REQUEST\n"),
+        "client_unspecified_status": (partial(send_error_response, payload=b""),
+                                       b"invalid RPC response status: STATUS_UNSPECIFIED\n"),
+        "client_unknown_status": (partial(send_error_response, payload=b"\x08\x11"),
+                                  b"unknown RPC response status: 17\n"),
+        "client_invalid_response": (partial(send_error_response, payload=b"\x12\x02x"),
+                                     b"invalid Protobuf response\n"),
+        "client_invalid_result": (partial(send_error_response, payload=b"\x08\x01\x12\x01\x0a"),
+                                   b"invalid Protobuf Echo result\n"),
     }
     if test in client_cases:
         case, error = client_cases[test]

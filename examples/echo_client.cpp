@@ -166,14 +166,15 @@ zenrpc::demo::RpcResponse receive_response(int fd, std::uint32_t request_id,
     }
 }
 
-std::string echo(int fd, std::uint32_t request_id, std::string_view text, Milliseconds timeout) {
+std::string echo(int fd, std::uint32_t request_id, std::string_view method,
+                 std::string_view text, Milliseconds timeout) {
     using namespace zenrpc::demo;
 
     EchoRequest arguments;
     arguments.set_text(text.data(), text.size());
     RpcRequest request;
     request.set_service("zenrpc.demo.EchoService");
-    request.set_method("Echo");
+    request.set_method(method.data(), method.size());
     arguments.SerializeToString(request.mutable_arguments());
 
     const auto payload = request.SerializeAsString();
@@ -181,9 +182,23 @@ std::string echo(int fd, std::uint32_t request_id, std::string_view text, Millis
     const auto deadline = Clock::now() + timeout;
     send_all(fd, bytes, deadline);
     const auto response = receive_response(fd, request_id, deadline);
+    switch (response.status()) {
+        case RpcResponse::OK:
+            break;
+        case RpcResponse::UNKNOWN_METHOD:
+            throw std::runtime_error("Echo RPC returned UNKNOWN_METHOD");
+        case RpcResponse::INVALID_REQUEST:
+            throw std::runtime_error("Echo RPC returned INVALID_REQUEST");
+        case RpcResponse::STATUS_UNSPECIFIED:
+            throw std::runtime_error("invalid RPC response status: STATUS_UNSPECIFIED");
+        default:
+            throw std::runtime_error("unknown RPC response status: " +
+                                     std::to_string(static_cast<int>(response.status())));
+    }
+
     EchoReply reply;
-    if (response.status() != RpcResponse::OK || !reply.ParseFromString(response.result())) {
-        throw std::runtime_error("Echo RPC failed");
+    if (!reply.ParseFromString(response.result())) {
+        throw std::runtime_error("invalid Protobuf Echo result");
     }
     return reply.text();
 }
@@ -200,15 +215,28 @@ int parse_timeout(std::string_view text) {
 int main(int argc, char** argv) {
     int port_index = 1;
     int timeout_ms = 3000;
-    if (argc > 2 && std::string_view{argv[1]} == "--timeout-ms") {
-        timeout_ms = parse_timeout(argv[2]);
-        port_index = 3;
+    std::string_view method = "Echo";
+    while (argc > port_index + 1) {
+        const std::string_view option = argv[port_index];
+        const std::string_view value = argv[port_index + 1];
+        if (option == "--timeout-ms") {
+            timeout_ms = parse_timeout(value);
+        } else if (option == "--method") {
+            method = value;
+        } else {
+            break;
+        }
+        port_index += 2;
+        if (timeout_ms == 0 || method.empty()) {
+            break;
+        }
     }
 
     const auto port = argc > port_index + 1 ? zenrpc::demo::parse_port(argv[port_index])
                                            : std::uint16_t{0};
-    if (port == 0 || timeout_ms == 0) {
-        std::cerr << "Usage: zenrpc_client [--timeout-ms MILLISECONDS] PORT TEXT [TEXT ...]\n";
+    if (port == 0 || timeout_ms == 0 || method.empty()) {
+        std::cerr << "Usage: zenrpc_client [--timeout-ms MILLISECONDS] [--method METHOD] "
+                     "PORT TEXT [TEXT ...]\n";
         return 1;
     }
 
@@ -218,7 +246,7 @@ int main(int argc, char** argv) {
         connect_to_server(socket.fd(), port, timeout);
         std::uint32_t request_id = 1;
         for (int index = port_index + 1; index < argc; ++index) {
-            std::cout << echo(socket.fd(), request_id, argv[index], timeout) << '\n';
+            std::cout << echo(socket.fd(), request_id, method, argv[index], timeout) << '\n';
             ++request_id;
         }
         return 0;
