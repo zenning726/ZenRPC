@@ -247,7 +247,10 @@ def run_client_case(client, case, expected_error, expected_output=None):
         port = listener.getsockname()[1]
         timeout_ms = "350" if case == client_timeout else "3000"
         args = [client, "--timeout-ms", timeout_ms, str(port), "first", "second", "third"]
-        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        # A large reply can fill a pipe before the peer sees the client's next request.
+        with tempfile.TemporaryFile() as output, subprocess.Popen(
+            args, stdout=output, stderr=subprocess.PIPE
+        ) as process:
             try:
                 connection, _ = listener.accept()
                 with connection:
@@ -256,7 +259,9 @@ def run_client_case(client, case, expected_error, expected_output=None):
                     expect_request(connection, 1, b"first")
                     connection.sendall(reply(1, b"first"))
                     case(connection)
-                    stdout, stderr = process.communicate(timeout=TIMEOUT)
+                    _, stderr = process.communicate(timeout=TIMEOUT)
+                output.seek(0)
+                stdout = output.read()
                 check(process.returncode == (1 if expected_error else 0),
                       f"exit {process.returncode}, stderr {stderr!r}")
                 check(stdout == expected_output, f"unexpected client output: {stdout!r}")
