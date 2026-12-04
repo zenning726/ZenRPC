@@ -43,6 +43,12 @@ Run the client integration tests to reproduce sequential calls, mismatched IDs, 
 ctest --test-dir build-rpc -R '^tcp\.client_' --output-on-failure
 ```
 
+Run the stream and payload boundary tests together to verify fragmented requests and responses, multiple frames on one connection, and a request with exactly 1 MiB of Protobuf payload followed by another call on the same connection.
+
+```bash
+ctest --test-dir build-rpc -R '^tcp\.(fragmented|consecutive|payload_limit|client_fragmented_response)$' --output-on-failure
+```
+
 The demo dispatches `zenrpc.demo.EchoService/Echo`. The request payload is a Protobuf envelope containing the service name, method name and serialized arguments. The response echoes the request ID and contains an RPC status and serialized result. Unknown services or methods return `UNKNOWN_METHOD`. Malformed requests return `INVALID_REQUEST`. The server can handle later requests on the same connection after either error. Invalid frame headers close the connection.
 
 With the demo server running, use `--method` to reproduce a server error. The default method is `Echo`.

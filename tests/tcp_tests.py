@@ -9,7 +9,9 @@ import tempfile
 from functools import partial
 
 HEADER = struct.Struct("!4sBBHII")
+MAX_PAYLOAD = 1024 * 1024
 SERVICE = b"zenrpc.demo.EchoService"
+FRAGMENTED_REPLY = "分段响应 ".encode("utf-8") * 1024
 OK = 1
 UNKNOWN_METHOD = 2
 INVALID_REQUEST = 3
@@ -105,6 +107,21 @@ def consecutive(port, _client):
         expect_response(connection, 12, text=b"third")
 
 
+def payload_limit(port, _client):
+    text = b"x" * MAX_PAYLOAD
+    # The nested Protobuf length fields keep the same width after removing the envelope overhead.
+    overhead = len(request(41, text)) - HEADER.size - len(text)
+    text = text[:-overhead]
+    wire = request(41, text)
+    check(len(wire) == HEADER.size + MAX_PAYLOAD, "request must reach the frame payload limit")
+
+    with connect(port) as connection:
+        connection.sendall(wire)
+        expect_response(connection, 41, text=text)
+        connection.sendall(request(42, b"after large frame"))
+        expect_response(connection, 42, text=b"after large frame")
+
+
 def invalid_rpc(port, _client):
     with connect(port) as connection:
         connection.sendall(request(1, b"ignored", method=b"DoesNotExist"))
@@ -170,6 +187,22 @@ def client_reuse(connection):
     check(connection.recv(1) == b"", "client did not close after its final response")
 
 
+def client_fragmented_response(connection):
+    expect_request(connection, 2, b"second")
+    wire = reply(2, FRAGMENTED_REPLY)
+    text_split = len(wire) - len(FRAGMENTED_REPLY) + 1
+    connection.sendall(wire[:7])
+    check(not select.select([connection], [], [], 0.05)[0],
+          "client sent another request before receiving the complete header")
+    connection.sendall(wire[7:text_split])
+    check(not select.select([connection], [], [], 0.05)[0],
+          "client sent another request before receiving the complete payload")
+    connection.sendall(wire[text_split:])
+    expect_request(connection, 3, b"third")
+    connection.sendall(reply(3, b"third"))
+    check(connection.recv(1) == b"", "client did not close after its final response")
+
+
 def client_request_id(connection):
     expect_request(connection, 2, b"second")
     connection.sendall(reply(1, b"stale reply"))
@@ -204,7 +237,9 @@ def client_reset(connection):
     connection.close()
 
 
-def run_client_case(case, expected_error, client):
+def run_client_case(client, case, expected_error, expected_output=None):
+    if expected_output is None:
+        expected_output = b"first\n" if expected_error else b"first\nsecond\nthird\n"
     with socket.socket() as listener:
         listener.settimeout(TIMEOUT)
         listener.bind(("127.0.0.1", 0))
@@ -224,7 +259,6 @@ def run_client_case(case, expected_error, client):
                     stdout, stderr = process.communicate(timeout=TIMEOUT)
                 check(process.returncode == (1 if expected_error else 0),
                       f"exit {process.returncode}, stderr {stderr!r}")
-                expected_output = b"first\n" if expected_error else b"first\nsecond\nthird\n"
                 check(stdout == expected_output, f"unexpected client output: {stdout!r}")
                 check(stderr == expected_error, f"unexpected client diagnostic: {stderr!r}")
             finally:
@@ -265,12 +299,15 @@ if __name__ == "__main__":
         "echo": echo,
         "fragmented": fragmented,
         "consecutive": consecutive,
+        "payload_limit": payload_limit,
         "invalid_rpc": invalid_rpc,
         "invalid_frame": invalid_frame,
         "client_unknown_method": client_unknown_method,
     }
     client_cases = {
         "client_reuse": (client_reuse, b""),
+        "client_fragmented_response": (client_fragmented_response, b"",
+                                       b"first\n" + FRAGMENTED_REPLY + b"\nthird\n"),
         "client_request_id": (client_request_id, b"response request ID mismatch: expected 2, received 1\n"),
         "client_timeout": (client_timeout, b"RPC timed out\n"),
         "client_disconnect": (client_disconnect,
@@ -288,7 +325,6 @@ if __name__ == "__main__":
                                    b"invalid Protobuf Echo result\n"),
     }
     if test in client_cases:
-        case, error = client_cases[test]
-        run_client_case(case, error, client_path)
+        run_client_case(client_path, *client_cases[test])
     else:
         run_case(cases[test], server_path, client_path)

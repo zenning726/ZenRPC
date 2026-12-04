@@ -51,8 +51,9 @@ if(ZENRPC_BUILD_RPC)
 
     if(BUILD_TESTING)
         find_package(Python3 3.7 REQUIRED COMPONENTS Interpreter)
-        foreach(test_case IN ITEMS echo fragmented consecutive invalid_rpc invalid_frame
-                client_reuse client_request_id client_timeout client_disconnect client_reset
+        foreach(test_case IN ITEMS echo fragmented consecutive payload_limit invalid_rpc invalid_frame
+                client_reuse client_fragmented_response client_request_id client_timeout
+                client_disconnect client_reset
                 client_unknown_method client_invalid_request client_unspecified_status
                 client_unknown_status client_invalid_response client_invalid_result)
             add_test(NAME tcp.${test_case} COMMAND Python3::Interpreter
